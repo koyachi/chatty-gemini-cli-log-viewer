@@ -75,9 +75,12 @@
         const messageBox = document.getElementById('message-box');
         const saveImageButton = document.getElementById('save-image-button');
 
-        // 1画像あたりのメッセージ数（分割単位）
-        //const MESSAGES_PER_CHUNK = 70; 
-        const MESSAGES_PER_CHUNK = 30; 
+        // 1画像あたりの最大ピクセル高さ (ブラウザの安定動作のため、8000pxに設定)
+        const MAX_CANVAS_HEIGHT_PX = 8000; 
+        
+        // 1メッセージあたりの最大文字長 (これを超えると切り詰め)
+        const MAX_TEXT_LENGTH = 30000; 
+
 
         // タイムスタンプ整形関数 (YYYY/MM/DD hh:mm)
         function formatTimestamp(dateString) {
@@ -134,7 +137,18 @@
         // チャットバブルのHTMLを生成する関数
         function createBubble(message) {
             const isUser = message.type === 'user';
-            const text = message.content || '[メッセージなし]';
+            let rawText = message.content || '[メッセージなし]';
+            let text;
+            
+            // ★ 文字列長チェックと切り詰めロジック
+            let isTruncated = false;
+            if (rawText.length > MAX_TEXT_LENGTH) {
+                // 30000文字で切り詰め、省略記号と通知を追加
+                rawText = rawText.substring(0, MAX_TEXT_LENGTH) + "\n\n(メッセージが長すぎるため、画像化の安定性のために内容を省略しました。)";
+                isTruncated = true;
+            }
+            text = rawText; // 切り詰められたテキスト、またはそのままのテキスト
+
             const timestamp = formatTimestamp(message.timestamp || new Date());
             
             // roleに応じたクラス設定
@@ -149,7 +163,7 @@
 
             // HTML生成
             const bubbleHtml = `
-                <div class="flex ${alignmentClasses} items-end space-x-2 w-full my-2">
+                <div class="flex ${alignmentClasses} items-end space-x-2 w-full my-2" data-truncated="${isTruncated}">
                     ${!isUser ? `<span class="text-2xl">${icon}</span>` : ''}
                     <div class="flex flex-col max-w-[80%] lg:max-w-lg">
                         <span class="text-xs text-slate-500 mb-1 ${isUser ? 'text-right' : 'text-left'}">${name}</span>
@@ -189,7 +203,6 @@
             showMessage('画像を分割して生成しています。ログが長い場合、完了まで時間がかかります。', false);
 
             // 表示されているチャットバブルの要素を取得
-            // ログの可視化に使用されている<div>要素のみをフィルタリング
             const allBubbles = Array.from(chatContainer.children).filter(el => el.classList.contains('flex'));
             
             if (allBubbles.length === 0) {
@@ -199,9 +212,39 @@
                 return;
             }
 
-            const numChunks = Math.ceil(allBubbles.length / MESSAGES_PER_CHUNK);
+            // ----------------------------------------------------
+            // ★ 高さベースの分割ロジック
+            // ----------------------------------------------------
+            const chunks = [];
+            let currentChunk = [];
+            let currentHeight = 0;
+            // 上下パディング、マージン、バブルの最小の高さを考慮したバッファ
+            const PADDING_AND_MARGIN_ESTIMATE = 32; 
+            
+            // DOM要素の正確なoffsetHeightを使用し、高さ制限で分割
+            for (const bubble of allBubbles) {
+                // 要素が非表示でない限り、正確な高さを取得可能
+                const bubbleHeight = bubble.offsetHeight + PADDING_AND_MARGIN_ESTIMATE; 
+                
+                if (currentHeight + bubbleHeight > MAX_CANVAS_HEIGHT_PX && currentChunk.length > 0) {
+                    // 最大高さを超えたら、現在のチャンクを保存してリセット
+                    chunks.push(currentChunk);
+                    currentChunk = [];
+                    currentHeight = 0;
+                }
 
-            // 元のコンテナのスタイル情報を取得し、一時コンテナに適用
+                currentChunk.push(bubble);
+                currentHeight += bubbleHeight;
+            }
+
+            if (currentChunk.length > 0) {
+                chunks.push(currentChunk);
+            }
+
+            const numChunks = chunks.length;
+            // ----------------------------------------------------
+
+            // 元のコンテナのスタイル情報を取得
             const containerStyle = getComputedStyle(chatContainer);
             const originalMaxHeight = chatContainer.style.maxHeight;
             const originalDisplay = chatContainer.style.display;
@@ -212,42 +255,40 @@
             
             // 一時キャプチャ用コンテナを作成
             const tempContainer = document.createElement('div');
-            // 元のコンテナの幅とパディング、背景色をコピーして、キャプチャ結果を元のデザインに近づける
+            // 元のコンテナの幅とパディング、背景色をコピー
             tempContainer.style.width = containerStyle.width;
             tempContainer.style.maxWidth = containerStyle.maxWidth;
             tempContainer.style.padding = containerStyle.padding;
             tempContainer.style.backgroundColor = containerStyle.backgroundColor;
             tempContainer.style.margin = containerStyle.margin;
-            tempContainer.style.position = 'relative'; // html2canvasのため
+            tempContainer.style.position = 'relative';
             tempContainer.style.boxSizing = 'border-box';
-            tempContainer.style.overflow = 'hidden'; // スクロールバーが表示されないようにする
+            tempContainer.style.overflow = 'hidden';
 
             // DOMに一時コンテナを挿入
             chatContainer.parentNode.insertBefore(tempContainer, chatContainer);
 
             try {
                 for (let i = 0; i < numChunks; i++) {
-                    const start = i * MESSAGES_PER_CHUNK;
-                    const end = Math.min((i + 1) * MESSAGES_PER_CHUNK, allBubbles.length);
+                    const chunkBubbles = chunks[i];
 
                     // UIフィードバック
                     showMessage(`画像を生成中... (${i + 1}/${numChunks} セクション)`, false);
 
                     // tempContainerをクリアし、新しいチャンクを挿入
                     tempContainer.innerHTML = ''; 
-                    for (let j = start; j < end; j++) {
-                        // 要素を複製して追加 (元の要素をDOMツリーから切り離す必要がないように)
-                        const clone = allBubbles[j].cloneNode(true);
-                        clone.style.display = 'flex'; // 表示を確実にする
+                    chunkBubbles.forEach(bubble => {
+                        const clone = bubble.cloneNode(true);
+                        clone.style.display = 'flex';
                         tempContainer.appendChild(clone);
-                    }
+                    });
                     
-                    // 描画を待機。大規模ログでは特に重要。
+                    // 描画を待機
                     await delay(300);
 
                     // html2canvasオプション
                     const options = {
-                        scale: 2, // 高解像度のためにスケールを上げる
+                        scale: 2, 
                         logging: false,
                         useCORS: true,
                         // キャプチャ対象の高さと幅をtempContainerに合わせる
@@ -270,7 +311,8 @@
                 showMessage(`画像保存が完了しました。${numChunks}個のファイルがダウンロードされました。`, false);
 
             } catch (error) {
-                showMessage(`画像保存エラー: ${error.message}。ログが非常に長いため、ブラウザのメモリ制限に達している可能性があります。`, true);
+                // ここでエラーが発生した場合、ほとんどはCanvasの生成またはメモリの割り当て失敗
+                showMessage(`画像保存エラー: ${error.message}。Canvasサイズが大きすぎるか、ブラウザメモリが不足しています。`, true);
                 console.error("Image Save Error:", error);
             } finally {
                 // 後処理：元のコンテナに戻し、一時コンテナを削除
