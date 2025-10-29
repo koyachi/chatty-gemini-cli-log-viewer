@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gemini CLIログ可視化ツール</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
     <style>
         body {
@@ -53,6 +54,11 @@
             <!-- 動的なメッセージ（エラー、ローディング）がここに入る -->
         </div>
 
+        <!-- 画像保存ボタン -->
+        <button id="save-image-button" class="w-full py-2 px-4 mb-4 rounded-lg bg-blue-600 text-white font-semibold shadow-md hover:bg-blue-700 transition duration-150 ease-in-out disabled:opacity-50" disabled>
+            画像として保存 (複数ファイル)
+        </button>
+
         <!-- チャット表示コンテナ -->
         <div id="chat-container" class="bg-blue-100/50 p-4 rounded-lg shadow-inner overflow-y-auto hidden">
             <!-- チャットバブルがここに動的にレンダリングされる -->
@@ -67,6 +73,11 @@
         const fileInput = document.getElementById('file-input');
         const chatContainer = document.getElementById('chat-container');
         const messageBox = document.getElementById('message-box');
+        const saveImageButton = document.getElementById('save-image-button');
+
+        // 1画像あたりのメッセージ数（分割単位）
+        //const MESSAGES_PER_CHUNK = 70; 
+        const MESSAGES_PER_CHUNK = 30; 
 
         // タイムスタンプ整形関数 (YYYY/MM/DD hh:mm)
         function formatTimestamp(dateString) {
@@ -123,7 +134,6 @@
         // チャットバブルのHTMLを生成する関数
         function createBubble(message) {
             const isUser = message.type === 'user';
-            //const text = message.parts?.[0]?.text || '[メッセージなし]';
             const text = message.content || '[メッセージなし]';
             const timestamp = formatTimestamp(message.timestamp || new Date());
             
@@ -135,15 +145,13 @@
             const alignmentClasses = isUser ? 'justify-end' : 'justify-start';
 
             const name = isUser ? 'あなた' : 'Gemini 🤖';
-            // customize!
-            //const icon = isUser ? '👤' : '🤖';
             const icon = isUser ? '🍩' : '🤖';
 
             // HTML生成
             const bubbleHtml = `
                 <div class="flex ${alignmentClasses} items-end space-x-2 w-full my-2">
                     ${!isUser ? `<span class="text-2xl">${icon}</span>` : ''}
-                    <div class="flex flex-col max-w-[80%]">
+                    <div class="flex flex-col max-w-[80%] lg:max-w-lg">
                         <span class="text-xs text-slate-500 mb-1 ${isUser ? 'text-right' : 'text-left'}">${name}</span>
                         <div class="inline-block p-3 ${bubbleClasses}">
                             ${markdownToHtml(text)}
@@ -169,29 +177,138 @@
             setTimeout(() => { messageBox.textContent = ''; }, 300);
         }
 
+        // 遅延関数
+        function delay(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+
+        // 複数画像保存機能
+        async function saveChatAsMultipleImages() {
+            saveImageButton.disabled = true;
+            saveImageButton.textContent = '画像を生成中...';
+            showMessage('画像を分割して生成しています。ログが長い場合、完了まで時間がかかります。', false);
+
+            // 表示されているチャットバブルの要素を取得
+            // ログの可視化に使用されている<div>要素のみをフィルタリング
+            const allBubbles = Array.from(chatContainer.children).filter(el => el.classList.contains('flex'));
+            
+            if (allBubbles.length === 0) {
+                showMessage('保存できるチャットメッセージがありません。', true);
+                saveImageButton.disabled = false;
+                saveImageButton.textContent = '画像として保存 (複数ファイル)';
+                return;
+            }
+
+            const numChunks = Math.ceil(allBubbles.length / MESSAGES_PER_CHUNK);
+
+            // 元のコンテナのスタイル情報を取得し、一時コンテナに適用
+            const containerStyle = getComputedStyle(chatContainer);
+            const originalMaxHeight = chatContainer.style.maxHeight;
+            const originalDisplay = chatContainer.style.display;
+            
+            // 元のコンテナを非表示にし、スクロール位置をリセット
+            chatContainer.style.display = 'none'; 
+            chatContainer.scrollTop = 0; 
+            
+            // 一時キャプチャ用コンテナを作成
+            const tempContainer = document.createElement('div');
+            // 元のコンテナの幅とパディング、背景色をコピーして、キャプチャ結果を元のデザインに近づける
+            tempContainer.style.width = containerStyle.width;
+            tempContainer.style.maxWidth = containerStyle.maxWidth;
+            tempContainer.style.padding = containerStyle.padding;
+            tempContainer.style.backgroundColor = containerStyle.backgroundColor;
+            tempContainer.style.margin = containerStyle.margin;
+            tempContainer.style.position = 'relative'; // html2canvasのため
+            tempContainer.style.boxSizing = 'border-box';
+            tempContainer.style.overflow = 'hidden'; // スクロールバーが表示されないようにする
+
+            // DOMに一時コンテナを挿入
+            chatContainer.parentNode.insertBefore(tempContainer, chatContainer);
+
+            try {
+                for (let i = 0; i < numChunks; i++) {
+                    const start = i * MESSAGES_PER_CHUNK;
+                    const end = Math.min((i + 1) * MESSAGES_PER_CHUNK, allBubbles.length);
+
+                    // UIフィードバック
+                    showMessage(`画像を生成中... (${i + 1}/${numChunks} セクション)`, false);
+
+                    // tempContainerをクリアし、新しいチャンクを挿入
+                    tempContainer.innerHTML = ''; 
+                    for (let j = start; j < end; j++) {
+                        // 要素を複製して追加 (元の要素をDOMツリーから切り離す必要がないように)
+                        const clone = allBubbles[j].cloneNode(true);
+                        clone.style.display = 'flex'; // 表示を確実にする
+                        tempContainer.appendChild(clone);
+                    }
+                    
+                    // 描画を待機。大規模ログでは特に重要。
+                    await delay(300);
+
+                    // html2canvasオプション
+                    const options = {
+                        scale: 2, // 高解像度のためにスケールを上げる
+                        logging: false,
+                        useCORS: true,
+                        // キャプチャ対象の高さと幅をtempContainerに合わせる
+                        width: tempContainer.offsetWidth,
+                        height: tempContainer.offsetHeight,
+                        backgroundColor: getComputedStyle(tempContainer).backgroundColor,
+                    };
+
+                    const canvas = await html2canvas(tempContainer, options);
+
+                    // ダウンロード
+                    const link = document.createElement('a');
+                    link.download = `gemini_chat_log_part_${i + 1}_of_${numChunks}.png`;
+                    link.href = canvas.toDataURL('image/png');
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                }
+                
+                showMessage(`画像保存が完了しました。${numChunks}個のファイルがダウンロードされました。`, false);
+
+            } catch (error) {
+                showMessage(`画像保存エラー: ${error.message}。ログが非常に長いため、ブラウザのメモリ制限に達している可能性があります。`, true);
+                console.error("Image Save Error:", error);
+            } finally {
+                // 後処理：元のコンテナに戻し、一時コンテナを削除
+                chatContainer.style.display = originalDisplay; 
+                chatContainer.style.maxHeight = originalMaxHeight;
+                if (tempContainer.parentNode) {
+                    tempContainer.remove(); 
+                }
+                
+                saveImageButton.disabled = false;
+                saveImageButton.textContent = '画像として保存 (複数ファイル)';
+            }
+        }
+
         // ファイル処理のメインロジック
-        function handleFileSelect(event) {
+        async function handleFileSelect(event) {
             const file = event.target.files[0];
             if (!file) return;
 
             if (!file.name.endsWith('.json')) {
                 showMessage('エラー: JSONファイルを選択してください。', true);
                 chatContainer.classList.add('hidden');
+                saveImageButton.disabled = true;
                 return;
             }
 
             showMessage('解析中...', false);
             chatContainer.innerHTML = '';
             chatContainer.classList.remove('hidden');
+            saveImageButton.disabled = true;
 
             const reader = new FileReader();
 
-            reader.onload = function(e) {
+            reader.onload = async function(e) {
                 try {
                     const jsonContent = e.target.result;
                     const logData = JSON.parse(jsonContent);
                     
-                    // ログデータが 'messages' 配列を持っているか確認
                     const messages = logData.messages;
 
                     if (!Array.isArray(messages) || messages.length === 0) {
@@ -201,23 +318,27 @@
                     // チャットレンダリング
                     let chatHtml = '';
                     messages.forEach(message => {
-                        // タイムスタンプがなければ、一つ前のメッセージのタイムスタンプを使用するか、新しいDateを使用する
                         if (!message.timestamp) {
                              message.timestamp = logData.createTime || new Date();
                         }
-                        
                         chatHtml += createBubble(message);
                     });
                     
                     chatContainer.innerHTML = chatHtml;
+
+                    // DOM描画完了を待つ
+                    await delay(300); 
+
                     hideMessage();
                     
                     // スクロールを一番下へ
                     chatContainer.scrollTop = chatContainer.scrollHeight;
+                    saveImageButton.disabled = false;
 
                 } catch (error) {
                     showMessage(`解析エラー: ${error.message}`, true);
                     chatContainer.classList.add('hidden');
+                    saveImageButton.disabled = true;
                     console.error("Log Parsing Error:", error);
                 }
             };
@@ -225,6 +346,7 @@
             reader.onerror = function() {
                 showMessage('ファイルの読み込み中にエラーが発生しました。', true);
                 chatContainer.classList.add('hidden');
+                saveImageButton.disabled = true;
             };
 
             reader.readAsText(file);
@@ -232,6 +354,8 @@
 
         // イベントリスナー設定
         fileInput.addEventListener('change', handleFileSelect);
+        // 画像保存ボタンは新しい複数保存関数に接続
+        saveImageButton.addEventListener('click', saveChatAsMultipleImages);
     </script>
 
 </body>
