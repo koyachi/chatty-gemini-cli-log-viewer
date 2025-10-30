@@ -34,7 +34,7 @@
 
     <div class="max-w-3xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
         <header class="text-center mb-8">
-            <h1 class="text-3xl font-bold text-slate-800">Gemini CLI ログビューア</h1>
+            <h1 class="3xl font-bold text-slate-800">Gemini CLI ログビューア</h1>
             <p class="text-slate-600 mt-2">JSONファイルをアップロードして、会話形式でログを可視化します。</p>
         </header>
 
@@ -80,6 +80,12 @@
         
         // 1メッセージあたりの最大文字長 (これを超えると切り詰め)
         const MAX_TEXT_LENGTH = 30000; 
+        
+        // ファイルコンテンツ展開を示すマーカー
+        const FILE_CONTENT_MARKER = '--- Content from referenced files ---';
+        
+        // 関数応答展開を示すマーカー
+        const FUNCTION_RESPONSE_MARKER = '[Function Response: read_many_files]---';
 
 
         // タイムスタンプ整形関数 (YYYY/MM/DD hh:mm)
@@ -140,7 +146,13 @@
             let rawText = message.content || '[メッセージなし]';
             let text;
             
-            // ★ 文字列長チェックと切り詰めロジック
+            // 1. ファイルコンテンツ/関数応答展開のチェックと置き換え
+            if (rawText.includes(FILE_CONTENT_MARKER) || rawText.includes(FUNCTION_RESPONSE_MARKER)) {
+                // ファイル参照または関数応答が含まれる場合は、長大なコンテンツの展開を防ぐためにメッセージを置き換え
+                rawText = `[ ⚠️ 長大コンテンツ省略 ]\n\n（ファイルコンテンツや関数応答の展開による長大なDOM生成を防ぐため、内容を省略しました。元のログを参照してください。）`;
+            }
+            
+            // 2. 文字列長チェックと切り詰めロジック
             let isTruncated = false;
             if (rawText.length > MAX_TEXT_LENGTH) {
                 // 30000文字で切り詰め、省略記号と通知を追加
@@ -153,8 +165,8 @@
             
             // roleに応じたクラス設定
             const bubbleClasses = isUser 
-                ? 'bg-green-300 text-slate-900 rounded-xl rounded-br-none self-end' // ユーザー（右寄せ、グリーン）
-                : 'bg-white shadow-sm text-slate-800 rounded-xl rounded-tl-none self-start'; // Gemini（左寄せ、ホワイト）
+                ? 'bg-green-300 text-slate-900 rounded-xl rounded-br-none self-end' // ユーザー（右寄せ、グリーン、右下を尖らせる）
+                : 'bg-white shadow-sm text-slate-800 rounded-xl rounded-bl-none self-start'; // Gemini（左寄せ、ホワイト、左下を尖らせる）
 
             const alignmentClasses = isUser ? 'justify-end' : 'justify-start';
 
@@ -166,7 +178,7 @@
                 <div class="flex ${alignmentClasses} items-end space-x-2 w-full my-2" data-truncated="${isTruncated}">
                     ${!isUser ? `<span class="text-2xl">${icon}</span>` : ''}
                     <div class="flex flex-col max-w-[80%] lg:max-w-lg">
-                        <span class="text-xs text-slate-500 mb-1 ${isUser ? 'text-right' : 'text-left'}">${name}</span>
+                        <span class="text-xs text-slate-500 mb-1 pb-0.5 ${isUser ? 'text-right' : 'text-left'}">${name}</span>
                         <div class="inline-block p-3 ${bubbleClasses}">
                             ${markdownToHtml(text)}
                         </div>
