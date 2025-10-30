@@ -86,6 +86,9 @@
         
         // 関数応答展開を示すマーカー
         const FUNCTION_RESPONSE_MARKER = '[Function Response: read_many_files]---';
+        
+        // カスタマイズ可能なユーザーアイコン (デフォルトはドーナツ)
+        let userIcon = '🍩'; 
 
 
         // タイムスタンプ整形関数 (YYYY/MM/DD hh:mm)
@@ -171,7 +174,8 @@
             const alignmentClasses = isUser ? 'justify-end' : 'justify-start';
 
             const name = isUser ? 'あなた' : 'Gemini 🤖';
-            const icon = isUser ? '🍩' : '🤖';
+            // ユーザーアイコンはグローバル変数から取得
+            const icon = isUser ? userIcon : '🤖';
 
             // HTML生成
             const bubbleHtml = `
